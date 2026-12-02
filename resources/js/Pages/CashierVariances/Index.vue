@@ -125,10 +125,20 @@
                 <p class="text-sm text-gray-500">{{ formatDate(item.business_date) }}</p>
               </td>
               <td class="px-4 py-4">
-                <Link :href="`/cashiers/${item.hr_cashier_id}`" class="text-gray-900 hover:text-brand-600">
-                  {{ item.cashier_name }}
-                </Link>
-                <p class="text-sm text-gray-500">{{ item.cashier_employee_id }}</p>
+                <template v-if="item.allocations?.length">
+                  <div v-for="allocation in item.allocations" :key="allocation.id">
+                    <Link :href="`/cashiers/${allocation.hr_cashier_id}`" class="text-gray-900 hover:text-brand-600">
+                      {{ allocation.cashier_name }}
+                    </Link>
+                    <span class="text-sm text-gray-500"> {{ money(allocation.allocated_amount) }}</span>
+                  </div>
+                </template>
+                <template v-else>
+                  <Link :href="`/cashiers/${item.hr_cashier_id}`" class="text-gray-900 hover:text-brand-600">
+                    {{ item.cashier_name }}
+                  </Link>
+                  <p class="text-sm text-gray-500">{{ item.cashier_employee_id }}</p>
+                </template>
               </td>
               <td class="px-4 py-4 text-sm text-gray-700">{{ item.branch_name }} · {{ item.shift_name }}</td>
               <td class="px-4 py-4 text-right">

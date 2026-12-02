@@ -123,6 +123,7 @@ class RolePermissionSeeder extends Seeder
             'view_reports',
             'view_cashier_variances',
             'create_cashier_variances',
+            'approve_cashier_variances',
             'export_cashier_variances',
 
             // System permissions

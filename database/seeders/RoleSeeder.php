@@ -28,7 +28,7 @@ class RoleSeeder extends Seeder
             [
                 'name' => 'accountant',
                 'display_name' => 'Accountant',
-                'description' => 'Limited access to finance module without approval rights',
+                'description' => 'Limited access to finance module, including approval of cash shortages entered by another user',
                 'active' => true,
             ],
             [

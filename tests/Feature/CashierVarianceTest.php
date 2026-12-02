@@ -7,6 +7,8 @@ use App\Models\Branch;
 use App\Models\CashierReconciliation;
 use App\Models\CashierVarianceLedgerEntry;
 use App\Models\HrCashier;
+use App\Models\Permission;
+use App\Models\Role;
 use App\Models\Sale;
 use App\Models\Shift;
 use App\Models\User;
@@ -192,25 +194,149 @@ class CashierVarianceTest extends TestCase
             app(CashierVarianceWorkflow::class)->approve($reconciliation->fresh(), $staff);
             $this->fail('Expected staff self-approval to be rejected.');
         } catch (RuntimeException $exception) {
-            $this->assertSame('You cannot approve a reconciliation you created.', $exception->getMessage());
+            $this->assertSame('You cannot approve a cash shortage you entered.', $exception->getMessage());
         }
 
         $this->assertSame('submitted', $reconciliation->fresh()->status);
     }
 
-    public function test_admin_can_approve_own_shortage(): void
+    public function test_admin_cannot_approve_own_shortage(): void
     {
         Bus::fake();
         [$reconciliation, $admin] = $this->makeReconciliation('20.00', 'shortage');
 
         $this->actingAs($admin)
             ->withSession(['two_factor_authenticated' => true])
+            ->from("/cashier-variances/{$reconciliation->id}")
             ->put("/cashier-variances/{$reconciliation->id}/approve")
-            ->assertSessionHasNoErrors()
+            ->assertRedirect("/cashier-variances/{$reconciliation->id}")
+            ->assertSessionHas('error', 'You cannot approve a cash shortage you entered.');
+
+        $this->assertSame('submitted', $reconciliation->fresh()->status);
+        $this->assertNull($reconciliation->fresh()->approved_by);
+    }
+
+    public function test_accountant_can_approve_a_shortage_entered_by_someone_else(): void
+    {
+        Bus::fake();
+        [$reconciliation, , $approver] = $this->makeReconciliation('20.00', 'shortage');
+        $accountant = $this->accountant($reconciliation->branch_id);
+        $reconciliation->update(['created_by' => $approver->id]);
+
+        $this->actingAs($accountant)
+            ->withSession(['two_factor_authenticated' => true])
+            ->put("/cashier-variances/{$reconciliation->id}/approve")
             ->assertSessionHas('success');
 
         $this->assertSame('approved', $reconciliation->fresh()->status);
-        $this->assertSame($admin->id, $reconciliation->fresh()->approved_by);
+        $this->assertSame($accountant->id, $reconciliation->fresh()->approved_by);
+        $this->assertDatabaseHas('cashier_variance_ledger_entries', [
+            'cashier_reconciliation_id' => $reconciliation->id,
+            'entry_type' => 'shortage',
+            'variance_amount' => 20,
+        ]);
+    }
+
+    public function test_accountant_cannot_approve_a_shortage_they_entered(): void
+    {
+        [$reconciliation] = $this->makeReconciliation('20.00', 'shortage');
+        $accountant = $this->accountant($reconciliation->branch_id);
+        $reconciliation->update(['created_by' => $accountant->id]);
+
+        $this->actingAs($accountant)
+            ->withSession(['two_factor_authenticated' => true])
+            ->from("/cashier-variances/{$reconciliation->id}")
+            ->put("/cashier-variances/{$reconciliation->id}/approve")
+            ->assertSessionHas('error', 'You cannot approve a cash shortage you entered.');
+
+        $this->assertSame('submitted', $reconciliation->fresh()->status);
+    }
+
+    public function test_shortage_is_divided_equally_and_sent_to_hr_per_cashier(): void
+    {
+        Bus::fake();
+        config([
+            'services.hr.base_url' => 'https://hr.test',
+            'services.hr.token' => 'service-token',
+        ]);
+        [$reconciliation, , $approver] = $this->makeReconciliation('3000.00', 'shortage');
+        [$branch, $shift] = [$reconciliation->branch, $reconciliation->shift];
+        $second = HrCashier::create([
+            'employee_id' => 'KB-2',
+            'name' => 'Second Cashier',
+            'status' => 'active',
+            'role' => 'cashier',
+            'branch_id' => $branch->id,
+            'default_shift_id' => $shift->id,
+        ]);
+        $third = HrCashier::create([
+            'employee_id' => 'KB-3',
+            'name' => 'Third Cashier',
+            'status' => 'active',
+            'role' => 'cashier',
+            'branch_id' => $branch->id,
+            'default_shift_id' => $shift->id,
+        ]);
+        HrCashier::create([
+            'employee_id' => 'SUP-1',
+            'name' => 'Shift Supervisor',
+            'status' => 'active',
+            'role' => 'supervisor',
+            'branch_id' => $branch->id,
+        ]);
+
+        $reconciliation->update(['status' => 'draft']);
+        app(\App\Services\CashierShortageAllocator::class)->sync($reconciliation->fresh(), [
+            $reconciliation->hr_cashier_id,
+            $second->id,
+            $third->id,
+        ]);
+        $reconciliation->update(['status' => 'submitted']);
+
+        $this->assertDatabaseHas('cashier_reconciliation_allocations', [
+            'cashier_reconciliation_id' => $reconciliation->id,
+            'hr_cashier_id' => $second->id,
+            'allocated_amount' => 1000,
+        ]);
+        $this->assertSame('3000.00', number_format(
+            (float) $reconciliation->allocations()->sum('allocated_amount'),
+            2,
+            '.',
+            ''
+        ));
+
+        app(CashierVarianceWorkflow::class)->approve($reconciliation->fresh(), $approver);
+
+        $this->assertSame(3, CashierVarianceLedgerEntry::query()->where('entry_type', 'shortage')->count());
+        $this->assertDatabaseHas('cashier_variance_ledger_entries', [
+            'hr_cashier_id' => $third->id,
+            'variance_amount' => 1000,
+        ]);
+
+        Http::fake(['hr.test/*' => Http::response(['data' => ['id' => 'HR-1']], 200)]);
+        $event = $reconciliation->outboxEvents()->firstOrFail();
+        (new ProcessCashierVarianceOutbox($event->id))->handle();
+
+        Http::assertSentCount(3);
+        $references = $reconciliation->allocations()->orderBy('id')->pluck('source_reference')->all();
+        $sentReferences = [];
+        foreach (Http::recorded() as [$request]) {
+            $body = $request->data();
+            $this->assertTrue(Str::isUuid($body['source_reference']));
+            $this->assertSame($reconciliation->uuid, $body['parent_source_reference']);
+            $this->assertSame('1000.00', number_format((float) $body['amount'], 2, '.', ''));
+            $sentReferences[] = $body['source_reference'];
+        }
+        $this->assertSame($references, $sentReferences);
+        $this->assertSame('processed', $event->fresh()->status);
+
+        app(CashierVarianceWorkflow::class)->reverse(
+            $reconciliation->fresh(),
+            $approver,
+            'Split entered on the wrong shift'
+        );
+        $reversal = $reconciliation->outboxEvents()->where('event_type', 'shortage.reversed')->firstOrFail();
+        $this->assertSame($references, $reversal->payload['source_references']);
     }
 
     public function test_manager_can_approve_own_surplus(): void
@@ -264,6 +390,43 @@ class CashierVarianceTest extends TestCase
                 ->has('sales.data', 1)
                 ->has('ledger.data', 1)
                 ->where('summary.sales_count', 1));
+    }
+
+    public function test_odd_shortage_cents_stay_with_the_total(): void
+    {
+        $shares = app(CashierVarianceCalculator::class)->splitEqually('10.00', 3);
+
+        $this->assertSame(['3.34', '3.33', '3.33'], $shares);
+        $this->assertSame(1000, array_sum(array_map(
+            fn (string $share) => (int) round((float) $share * 100),
+            $shares
+        )));
+    }
+
+    private function accountant(int $branchId): User
+    {
+        $approve = Permission::create([
+            'name' => 'approve_cashier_variances',
+            'display_name' => 'Approve Cashier Variances',
+            'module' => 'finance',
+            'action' => 'approve',
+            'active' => true,
+        ]);
+        $role = Role::create([
+            'name' => 'accountant',
+            'display_name' => 'Accountant',
+            'description' => 'Accountant',
+            'active' => true,
+        ]);
+        $role->permissions()->attach($approve);
+        $user = User::factory()->create([
+            'owner' => false,
+            'role' => 'accountant',
+            'branch_id' => $branchId,
+        ]);
+        $user->roles()->attach($role);
+
+        return $user;
     }
 
     /**

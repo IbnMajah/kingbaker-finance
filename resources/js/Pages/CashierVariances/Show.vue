@@ -20,6 +20,7 @@
         <button v-if="reconciliation.status === 'draft' || reconciliation.status === 'rejected'" class="btn-kingbaker" @click="submit">
           Submit
         </button>
+        <p v-if="approvalBlockedReason" class="self-center text-sm text-gray-600">{{ approvalBlockedReason }}</p>
         <button v-if="reconciliation.status === 'submitted' && canApprove" class="btn-kingbaker" @click="showApprove = true">
           Approve
         </button>
@@ -69,7 +70,16 @@
         <div class="rounded-lg bg-white p-6 shadow">
           <h2 class="mb-4 text-lg font-semibold">Details</h2>
           <dl class="space-y-4 text-sm">
-            <div><dt class="text-gray-500">Cashier</dt><dd class="font-medium"><Link :href="`/cashiers/${reconciliation.hr_cashier_id}`">{{ reconciliation.cashier_name }} ({{ reconciliation.cashier_employee_id }})</Link></dd></div>
+            <div>
+              <dt class="text-gray-500">{{ reconciliation.allocations?.length > 1 ? 'Cashiers' : 'Cashier' }}</dt>
+              <dd v-if="reconciliation.allocations?.length" class="space-y-1 font-medium">
+                <div v-for="allocation in reconciliation.allocations" :key="allocation.id">
+                  <Link :href="`/cashiers/${allocation.hr_cashier_id}`">{{ allocation.cashier_name }} ({{ allocation.cashier_employee_id }})</Link>
+                  <span class="text-gray-500"> · {{ money(allocation.allocated_amount) }}</span>
+                </div>
+              </dd>
+              <dd v-else class="font-medium"><Link :href="`/cashiers/${reconciliation.hr_cashier_id}`">{{ reconciliation.cashier_name }} ({{ reconciliation.cashier_employee_id }})</Link></dd>
+            </div>
             <div><dt class="text-gray-500">Business date</dt><dd>{{ formatDate(reconciliation.business_date) }}</dd></div>
             <div v-if="reconciliation.sale_id"><dt class="text-gray-500">Sale</dt><dd><Link :href="`/sales/${reconciliation.sale_id}`">Sale #{{ reconciliation.sale_id }}</Link></dd></div>
             <div><dt class="text-gray-500">Branch / shift</dt><dd>{{ reconciliation.branch_name }} / {{ reconciliation.shift_name }}</dd></div>
@@ -115,7 +125,7 @@
     <Modal :show="showApprove" @close="showApprove = false">
       <form class="p-6" @submit.prevent="approve">
         <h2 class="text-lg font-semibold">Approve reconciliation</h2>
-        <p class="mt-2 text-sm text-gray-600">Approval posts one immutable cashier-ledger entry.</p>
+        <p class="mt-2 text-sm text-gray-600">Approval posts an immutable ledger entry for each cashier. A shortage is split equally.</p>
         <textarea-input v-model="approvalForm.comment" :error="approvalForm.errors.comment" class="mt-4" label="Manager Comment (optional)" />
         <div class="mt-6 flex justify-end gap-3">
           <button type="button" class="px-3 py-2 text-gray-600" @click="showApprove = false">Cancel</button>
@@ -130,6 +140,13 @@
         <p class="mt-2 text-sm text-gray-600">Actual total stays the sale denomination total. Variance is recalculated as Expected − Actual.</p>
         <div class="mt-4 grid gap-4">
           <text-input v-model="editForm.expected_total" :error="editForm.errors.expected_total" type="number" step="0.01" label="Expected Total" />
+          <shortage-cashiers
+            v-if="editVariance > 0"
+            v-model="editForm.cashier_ids"
+            :cashiers="cashiers"
+            :amount="editVariance"
+            :error="editForm.errors.cashier_ids || editForm.errors['cashier_ids.0']"
+          />
         </div>
         <textarea-input v-model="editForm.comments" :error="editForm.errors.comments" class="mt-4" label="Comments" />
         <div class="mt-6 flex justify-end gap-3">
@@ -159,16 +176,19 @@ import Badge from '@/Shared/Badge.vue'
 import Layout from '@/Shared/Layout.vue'
 import LoadingButton from '@/Shared/LoadingButton.vue'
 import Modal from '@/Shared/Modal.vue'
+import ShortageCashiers from '@/Shared/ShortageCashiers.vue'
 import TextareaInput from '@/Shared/TextareaInput.vue'
 import TextInput from '@/Shared/TextInput.vue'
 
 export default {
-  components: { Badge, Head, Link, LoadingButton, Modal, TextareaInput, TextInput },
+  components: { Badge, Head, Link, LoadingButton, Modal, ShortageCashiers, TextareaInput, TextInput },
   layout: Layout,
   props: {
     reconciliation: { type: Object, required: true },
     canApprove: Boolean,
     canAdjust: Boolean,
+    approvalBlockedReason: { type: String, default: null },
+    cashiers: { type: Array, default: () => [] },
   },
   data() {
     return {
@@ -182,6 +202,9 @@ export default {
       editForm: this.$inertia.form({
         expected_total: this.reconciliation.expected_total,
         comments: this.reconciliation.comments,
+        cashier_ids: (this.reconciliation.allocations || []).length
+          ? this.reconciliation.allocations.map(allocation => allocation.hr_cashier_id)
+          : (this.reconciliation.hr_cashier_id ? [this.reconciliation.hr_cashier_id] : []),
       }),
     }
   },
@@ -191,6 +214,9 @@ export default {
     },
     statusVariant() {
       return { approved: 'success', submitted: 'warning', rejected: 'danger', reversed: 'default' }[this.reconciliation.status] || 'info'
+    },
+    editVariance() {
+      return Math.round(((Number(this.editForm.expected_total) || 0) - (Number(this.reconciliation.actual_total) || 0)) * 100) / 100
     },
   },
   methods: {

@@ -45,6 +45,14 @@
           </div>
         </div>
 
+        <shortage-cashiers
+          v-if="classificationLabel === 'Shortage'"
+          v-model="form.cashier_ids"
+          :cashiers="cashiers"
+          :amount="calculatedVariance"
+          :error="form.errors.cashier_ids || form.errors['cashier_ids.0']"
+        />
+
         <textarea-input v-model="form.comments" :error="form.errors.comments" label="Comments" />
       </div>
 
@@ -67,20 +75,23 @@
 import { Head, Link } from '@inertiajs/vue3'
 import Layout from '@/Shared/Layout.vue'
 import LoadingButton from '@/Shared/LoadingButton.vue'
+import ShortageCashiers from '@/Shared/ShortageCashiers.vue'
 import TextareaInput from '@/Shared/TextareaInput.vue'
 import TextInput from '@/Shared/TextInput.vue'
 
 export default {
-  components: { Head, Link, LoadingButton, TextareaInput, TextInput },
+  components: { Head, Link, LoadingButton, ShortageCashiers, TextareaInput, TextInput },
   layout: Layout,
   props: {
     sales: { type: Array, required: true },
+    cashiers: { type: Array, default: () => [] },
   },
   data() {
     return {
       form: this.$inertia.form({
         sale_id: '',
         expected_total: '',
+        cashier_ids: [],
         comments: '',
         submit: false,
       }),
@@ -98,6 +109,12 @@ export default {
       if (this.calculatedVariance > 0) return 'Shortage'
       if (this.calculatedVariance < 0) return 'Surplus'
       return 'Balanced'
+    },
+  },
+  watch: {
+    'form.sale_id'(saleId) {
+      const sale = this.sales.find(item => String(item.id) === String(saleId))
+      this.form.cashier_ids = sale?.hr_cashier_id ? [Number(sale.hr_cashier_id)] : []
     },
   },
   methods: {

@@ -37,11 +37,19 @@ class CashierVariancesExport implements FromCollection, WithHeadings, WithMappin
 
     public function map($row): array
     {
+        $allocations = $row->relationLoaded('allocations') ? $row->allocations : collect();
+        $employeeIds = $allocations->isNotEmpty()
+            ? $allocations->pluck('cashier_employee_id')->implode(', ')
+            : $row->cashier_employee_id;
+        $names = $allocations->isNotEmpty()
+            ? $allocations->pluck('cashier_name')->implode(', ')
+            : $row->cashier_name;
+
         return [
             $row->business_date->format('Y-m-d'),
             $row->sale_id ? 'SALE-'.$row->sale_id : $this->safeText($row->pos_reference),
-            $this->safeText($row->cashier_employee_id),
-            $this->safeText($row->cashier_name),
+            $this->safeText($employeeIds),
+            $this->safeText($names),
             $this->safeText($row->branch_name),
             $this->safeText($row->shift_name),
             $row->expected_total,

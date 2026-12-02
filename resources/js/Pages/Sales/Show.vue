@@ -149,6 +149,14 @@
             </Link>
             <span v-else>—</span>
           </div>
+          <ul v-if="sale.shortage_allocations?.length" class="mt-2 space-y-1 text-sm text-gray-600">
+            <li v-for="allocation in sale.shortage_allocations" :key="allocation.id">
+              <Link :href="`/cashiers/${allocation.hr_cashier_id}`" class="text-brand-600 hover:text-brand-800">
+                {{ allocation.cashier_name }}
+              </Link>
+              — {{ $formatAmount(allocation.allocated_amount) }}
+            </li>
+          </ul>
         </div>
         <div>
           <div class="text-sm font-medium text-gray-500">Closing Manager</div>

@@ -9,11 +9,16 @@ use Illuminate\Support\Str;
 
 class SaleCashierVarianceSynchronizer
 {
-    public function __construct(private readonly CashierVarianceCalculator $calculator)
-    {
+    public function __construct(
+        private readonly CashierVarianceCalculator $calculator,
+        private readonly CashierShortageAllocator $allocator,
+    ) {
     }
 
-    public function sync(Sale $sale, User $actor): ?CashierReconciliation
+    /**
+     * @param  list<int|string>|null  $cashierIds
+     */
+    public function sync(Sale $sale, User $actor, ?array $cashierIds = null): ?CashierReconciliation
     {
         $sale->loadMissing(['branch', 'shift', 'hrCashier', 'reconciliation']);
         $existing = $sale->reconciliation;
@@ -69,6 +74,8 @@ class SaleCashierVarianceSynchronizer
                 ],
             ]);
 
+            $this->allocate($existing, $cashierIds);
+
             return $existing;
         }
 
@@ -91,6 +98,20 @@ class SaleCashierVarianceSynchronizer
             ],
         ]);
 
+        $this->allocate($record, $cashierIds);
+
         return $record;
+    }
+
+    /**
+     * @param  list<int|string>|null  $cashierIds
+     */
+    private function allocate(CashierReconciliation $record, ?array $cashierIds): void
+    {
+        if (! $record->isMutable()) {
+            return;
+        }
+
+        $this->allocator->sync($record, $cashierIds);
     }
 }

@@ -19,6 +19,7 @@ class HrCashier extends Model
         'name',
         'email',
         'status',
+        'role',
         'hr_branch_code',
         'hr_branch_name',
         'branch_id',
@@ -50,6 +51,11 @@ class HrCashier extends Model
     public function reconciliations(): HasMany
     {
         return $this->hasMany(CashierReconciliation::class);
+    }
+
+    public function allocations(): HasMany
+    {
+        return $this->hasMany(CashierReconciliationAllocation::class);
     }
 
     public function ledgerEntries(): HasMany

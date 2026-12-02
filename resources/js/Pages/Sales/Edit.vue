@@ -632,6 +632,15 @@
                   {{ calculatedVariance > 0 ? 'Shortage' : calculatedVariance < 0 ? 'Surplus' : 'Balanced' }}
                 </span>
               </div>
+              <shortage-cashiers
+                v-if="calculatedVariance > 0"
+                v-model="form.cashier_ids"
+                class="mt-4"
+                :cashiers="shortageCashiers"
+                :amount="calculatedVariance"
+                :error="form.errors.cashier_ids || form.errors['cashier_ids.0']"
+                :locked="shortageLocked || !!sale.deleted_at"
+              />
             </div>
           </div>
         </div>
@@ -678,12 +687,14 @@
 <script>
 import { Head, Link } from '@inertiajs/vue3'
 import Layout from '@/Shared/Layout.vue'
+import ShortageCashiers from '@/Shared/ShortageCashiers.vue'
 import { formatterMixin, preventDecimalKey, toWholeNumber } from '@/Utils/formatters'
 
 export default {
   components: {
     Head,
     Link,
+    ShortageCashiers,
   },
   mixins: [formatterMixin],
   layout: Layout,
@@ -701,6 +712,10 @@ export default {
       default: () => []
     },
     cashiers: {
+      type: Array,
+      default: () => []
+    },
+    shortageCashiers: {
       type: Array,
       default: () => []
     },
@@ -726,6 +741,7 @@ export default {
         bag_discount_amount: toWholeNumber(this.sale.bag_discount_amount),
         cashier: this.sale.cashier || '',
         hr_cashier_id: this.sale.hr_cashier_id || '',
+        cashier_ids: this.sale.shortage_cashier_ids || [],
         closing_manager: this.sale.closing_manager || '',
         expected_total: this.sale.expected_total != null ? toWholeNumber(this.sale.expected_total, '') : '',
         credit_items: (this.sale.credit_items || []).map(item => ({
@@ -796,6 +812,9 @@ export default {
     calculatedVariance() {
       return (parseInt(this.form.expected_total, 10) || 0) - (Number(this.totalAmount) || 0)
     },
+    shortageLocked() {
+      return !!this.sale.shortage_locked
+    },
   },
   watch: {
     'form.branch_id'() {
@@ -822,6 +841,7 @@ export default {
         mobile_money_wave: parseInt(this.form.mobile_money_wave, 10) || 0,
         bag_discount_amount: parseInt(this.form.bag_discount_amount, 10) || 0,
         hr_cashier_id: this.form.hr_cashier_id || null,
+        cashier_ids: this.calculatedVariance > 0 ? this.form.cashier_ids.map(id => Number(id)) : undefined,
         expected_total: this.form.expected_total === '' || this.form.expected_total === null
           ? null
           : parseInt(this.form.expected_total, 10),

@@ -56,32 +56,37 @@ class ProcessCashierVarianceOutbox implements ShouldQueue
                 ->connectTimeout((int) config('services.hr.connect_timeout', 3))
                 ->timeout((int) config('services.hr.timeout', 10));
 
-            $response = $event->event_type === 'shortage.reversed'
-                ? $request->post(
-                    "/api/v1/integration/cash-shortages/{$event->payload['source_reference']}/reversal",
-                    ['reason' => $event->payload['reason']]
-                )
-                : $request->post('/api/v1/integration/cash-shortages', $event->payload);
+            $responses = [];
 
-            if ($response->clientError() && $response->status() !== 429) {
-                $event->update([
-                    'status' => 'failed',
-                    'processed_at' => now(),
-                    'external_reference' => $response->json('data.id'),
-                    'last_error' => mb_substr("HR API returned HTTP {$response->status()}.", 0, 2000),
-                ]);
+            foreach ($this->hrRequests($event) as $send) {
+                $response = $send($request);
+                $responses[] = $response;
 
-                return;
+                if ($response->clientError() && $response->status() !== 429) {
+                    $event->update([
+                        'status' => 'failed',
+                        'processed_at' => now(),
+                        'external_reference' => $response->json('data.id'),
+                        'last_error' => mb_substr("HR API returned HTTP {$response->status()}.", 0, 2000),
+                    ]);
+
+                    return;
+                }
+
+                if (! $response->successful()) {
+                    throw new RuntimeException("HR API returned HTTP {$response->status()}.");
+                }
             }
 
-            if (!$response->successful()) {
-                throw new RuntimeException("HR API returned HTTP {$response->status()}.");
-            }
+            $references = array_values(array_filter(array_map(
+                fn ($response) => $response->json('data.id', $response->json('id')),
+                $responses
+            )));
 
             $event->update([
                 'status' => 'processed',
                 'processed_at' => now(),
-                'external_reference' => $response->json('data.id', $response->json('id')),
+                'external_reference' => implode(',', $references) ?: null,
                 'last_error' => null,
             ]);
         } catch (Throwable $exception) {
@@ -93,6 +98,45 @@ class ProcessCashierVarianceOutbox implements ShouldQueue
 
             throw $exception;
         }
+    }
+
+    /**
+     * @return list<callable>
+     */
+    private function hrRequests(CashierVarianceOutbox $event): array
+    {
+        if ($event->event_type === 'shortage.reversed') {
+            $references = $event->payload['source_references'] ?? [];
+            if (! is_array($references) || count($references) < 2) {
+                $references = [$event->payload['source_reference']];
+            }
+
+            return array_map(fn ($reference) => function ($request) use ($event, $reference) {
+                return $request->post(
+                    "/api/v1/integration/cash-shortages/{$reference}/reversal",
+                    ['reason' => $event->payload['reason']]
+                );
+            }, $references);
+        }
+
+        $allocations = $event->payload['allocations'] ?? null;
+        if (is_array($allocations) && count($allocations) > 1) {
+            return array_map(fn (array $allocation) => function ($request) use ($event, $allocation) {
+                return $request->post('/api/v1/integration/cash-shortages', [
+                    'source_reference' => $allocation['source_reference'],
+                    'parent_source_reference' => $event->payload['source_reference'],
+                    'employee_number' => $allocation['employee_number'],
+                    'amount' => $allocation['amount'],
+                    'date' => $event->payload['date'],
+                    'reason' => $event->payload['reason'],
+                    'finance_context' => $event->payload['finance_context'] ?? null,
+                ]);
+            }, $allocations);
+        }
+
+        return [
+            fn ($request) => $request->post('/api/v1/integration/cash-shortages', $event->payload),
+        ];
     }
 
     public function failed(?Throwable $exception): void

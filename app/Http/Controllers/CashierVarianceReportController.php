@@ -34,7 +34,8 @@ class CashierVarianceReportController extends Controller
                     || $request->user()->hasPermission('view_all_branches')),
                 fn ($query) => $query->where('branch_id', $request->user()->branch_id)
             )
-            ->when($validated['cashier'] ?? null, fn ($query, $value) => $query->where('cashier_employee_id', $value))
+            ->with('allocations:id,cashier_reconciliation_id,cashier_employee_id,cashier_name,allocated_amount')
+            ->when($validated['cashier'] ?? null, fn ($query, $value) => $query->forCashierEmployee($value))
             ->when($validated['branch'] ?? null, fn ($query, $value) => $query->where('branch_id', $value))
             ->when($validated['shift'] ?? null, fn ($query, $value) => $query->where('shift_id', $value))
             ->when($validated['status'] ?? null, fn ($query, $value) => $query->where('status', $value))

@@ -13,6 +13,22 @@ class HrCashierSyncService
     {
     }
 
+    public function refreshIfConfigured(): void
+    {
+        $baseUrl = rtrim((string) config('services.hr.base_url'), '/');
+        $token = (string) config('services.hr.token');
+
+        if ($baseUrl === '' || $token === '') {
+            return;
+        }
+
+        try {
+            $this->sync();
+        } catch (RuntimeException) {
+            Log::warning('HR cashier refresh failed. Using the last synced cashier list.');
+        }
+    }
+
     public function sync(): int
     {
         $cashiers = $this->client->activeCashiers()
@@ -78,6 +94,7 @@ class HrCashierSyncService
             'last_name' => $lastName,
             'name' => trim((string) $name),
             'email' => $this->nullableString(data_get($employee, 'email')),
+            'role' => 'cashier',
             'hr_branch_code' => $this->nullableString(data_get($employee, 'branch.code', data_get($employee, 'branch_code'))),
             'hr_branch_name' => $this->nullableString(data_get($employee, 'branch.name', data_get($employee, 'branch_name'))),
         ];

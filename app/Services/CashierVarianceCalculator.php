@@ -33,6 +33,33 @@ class CashierVarianceCalculator
         return $this->fromCents($this->toCents((string) $amount));
     }
 
+    /**
+     * Split an amount into equal cent shares. Any leftover cent goes to the
+     * earliest shares so the shares add back to the original amount.
+     *
+     * @return list<string>
+     */
+    public function splitEqually(string $amount, int $count): array
+    {
+        if ($count < 1) {
+            throw new InvalidArgumentException('A shortage must be split across at least one cashier.');
+        }
+
+        $cents = $this->toCents($amount);
+        $sign = $cents < 0 ? -1 : 1;
+        $absolute = abs($cents);
+        $base = intdiv($absolute, $count);
+        $remainder = $absolute % $count;
+        $shares = [];
+
+        for ($index = 0; $index < $count; $index++) {
+            $share = $base + ($index < $remainder ? 1 : 0);
+            $shares[] = $this->fromCents($sign * $share);
+        }
+
+        return $shares;
+    }
+
     private function toCents(string $amount): int
     {
         $normalized = str_replace([',', ' '], '', trim($amount));

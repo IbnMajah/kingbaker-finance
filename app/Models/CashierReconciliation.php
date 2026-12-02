@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -121,6 +122,19 @@ class CashierReconciliation extends Model
     public function rejector(): BelongsTo
     {
         return $this->belongsTo(User::class, 'rejected_by');
+    }
+
+    public function allocations(): HasMany
+    {
+        return $this->hasMany(CashierReconciliationAllocation::class);
+    }
+
+    public function scopeForCashierEmployee(Builder $query, string $employeeId): Builder
+    {
+        return $query->where(function (Builder $query) use ($employeeId) {
+            $query->where('cashier_employee_id', $employeeId)
+                ->orWhereHas('allocations', fn (Builder $query) => $query->where('cashier_employee_id', $employeeId));
+        });
     }
 
     public function ledgerEntries(): HasMany

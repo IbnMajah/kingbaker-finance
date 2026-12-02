@@ -560,6 +560,14 @@
                   {{ calculatedVariance > 0 ? 'Shortage' : calculatedVariance < 0 ? 'Surplus' : 'Balanced' }}
                 </span>
               </div>
+              <shortage-cashiers
+                v-if="calculatedVariance > 0"
+                v-model="form.cashier_ids"
+                class="mt-4"
+                :cashiers="shortageCashiers"
+                :amount="calculatedVariance"
+                :error="form.errors.cashier_ids || form.errors['cashier_ids.0']"
+              />
             </div>
           </div>
         </div>
@@ -595,12 +603,14 @@
 <script>
 import { Head, Link } from '@inertiajs/vue3'
 import Layout from '@/Shared/Layout.vue'
+import ShortageCashiers from '@/Shared/ShortageCashiers.vue'
 import { preventDecimalKey, toWholeNumber } from '@/Utils/formatters.js'
 
 export default {
   components: {
     Head,
     Link,
+    ShortageCashiers,
   },
   layout: Layout,
   props: {
@@ -613,6 +623,10 @@ export default {
       default: () => []
     },
     cashiers: {
+      type: Array,
+      default: () => []
+    },
+    shortageCashiers: {
       type: Array,
       default: () => []
     },
@@ -637,6 +651,7 @@ export default {
         bag_discount_amount: '0',
         cashier: '',
         hr_cashier_id: '',
+        cashier_ids: [],
         closing_manager: '',
         expected_total: '',
         credit_items: [],
@@ -708,6 +723,12 @@ export default {
     'form.hr_cashier_id'(cashierId) {
       const selected = this.cashiers.find(cashier => String(cashier.id) === String(cashierId))
       this.form.cashier = selected?.name || ''
+      this.ensureShortageCashier(cashierId)
+    },
+    calculatedVariance(value) {
+      if (value > 0) {
+        this.ensureShortageCashier(this.form.hr_cashier_id)
+      }
     },
   },
   methods: {
@@ -724,6 +745,7 @@ export default {
         mobile_money_wave: parseInt(this.form.mobile_money_wave, 10) || 0,
         bag_discount_amount: parseInt(this.form.bag_discount_amount, 10) || 0,
         hr_cashier_id: this.form.hr_cashier_id || null,
+        cashier_ids: this.calculatedVariance > 0 ? this.form.cashier_ids.map(id => Number(id)) : undefined,
         expected_total: this.form.expected_total === '' || this.form.expected_total === null
           ? null
           : parseInt(this.form.expected_total, 10),
@@ -737,6 +759,13 @@ export default {
       }
       
       this.form.transform(() => formData).post('/sales')
+    },
+    ensureShortageCashier(cashierId) {
+      if (!cashierId || this.calculatedVariance <= 0 || this.form.cashier_ids.length) {
+        return
+      }
+
+      this.form.cashier_ids = [Number(cashierId)]
     },
     preventDecimalKey,
     formatNumber(field, event) {

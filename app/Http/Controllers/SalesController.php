@@ -12,6 +12,8 @@ use App\Models\Invoice;
 use App\Models\InvoiceItem;
 use App\Models\BankAccount;
 use App\Models\User;
+use App\Services\CashierShortageAllocator;
+use App\Services\HrCashierSyncService;
 use App\Services\SaleCashierVarianceSynchronizer;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -116,6 +118,7 @@ class SalesController extends Controller
     public function create(): Response
     {
         $user = Auth::user();
+        $this->refreshCashiers();
 
         return Inertia::render('Sales/Create', [
             'branches' => ($user->role === 'admin' || $user->owner
@@ -130,6 +133,7 @@ class SalesController extends Controller
                 'label' => $s->name
             ]),
             'cashiers' => $this->selectableCashiers($user),
+            'shortageCashiers' => $this->shortageCashiers(),
             'customers' => Contact::when($user->account_id ?? null, function ($query) use ($user) {
                 $query->where('account_id', $user->account_id);
             })
@@ -171,6 +175,7 @@ class SalesController extends Controller
             'credit_items.*.unit_price' => ['required_with:credit_items', 'integer', 'min:1'],
             'credit_items.*.unit_measurement' => ['nullable', 'string', 'max:50'],
             'credit_items.*.quantity' => ['required_with:credit_items', 'integer', 'min:1'],
+            ...app(CashierShortageAllocator::class)->rules(),
         ]);
 
         $this->applyCashierSelection($validated);
@@ -194,11 +199,12 @@ class SalesController extends Controller
         }
 
         $creditItems = $validated['credit_items'] ?? [];
-        unset($validated['credit_items']);
+        $cashierIds = array_key_exists('cashier_ids', $validated) ? $validated['cashier_ids'] : null;
+        unset($validated['credit_items'], $validated['cashier_ids']);
 
         $controller = $this;
         $synchronizer = app(SaleCashierVarianceSynchronizer::class);
-        DB::transaction(function () use ($validated, $totalAmount, $creditItems, $controller, $synchronizer) {
+        DB::transaction(function () use ($validated, $totalAmount, $creditItems, $controller, $synchronizer, $cashierIds) {
             // Create the sale
             $sale = Sale::create([
                 ...$validated,
@@ -283,7 +289,7 @@ class SalesController extends Controller
                 }
             }
 
-            $synchronizer->sync($sale->fresh(['branch', 'shift', 'hrCashier']), Auth::user());
+            $synchronizer->sync($sale->fresh(['branch', 'shift', 'hrCashier']), Auth::user(), $cashierIds);
         });
 
         return Redirect::route('sales')->with('success', 'Sale created successfully.');
@@ -298,7 +304,8 @@ class SalesController extends Controller
             abort(403, 'You can only edit sales from your branch.');
         }
 
-        $sale->load(['creditItems.customer']);
+        $this->refreshCashiers();
+        $sale->load(['creditItems.customer', 'reconciliation.allocations']);
 
         return Inertia::render('Sales/Edit', [
             'sale' => [
@@ -317,6 +324,9 @@ class SalesController extends Controller
                 'bag_discount_amount' => $sale->bag_discount_amount ?? 0,
                 'cashier' => $sale->cashier,
                 'hr_cashier_id' => $sale->hr_cashier_id,
+                'shortage_cashier_ids' => $sale->reconciliation?->allocations->pluck('hr_cashier_id')->all()
+                    ?: array_values(array_filter([$sale->hr_cashier_id])),
+                'shortage_locked' => (bool) ($sale->reconciliation && ! $sale->reconciliation->isMutable()),
                 'closing_manager' => $sale->closing_manager,
                 'branch' => $sale->branch,
                 'shift' => $sale->shift,
@@ -349,6 +359,7 @@ class SalesController extends Controller
                 'label' => $s->name
             ]),
             'cashiers' => $this->selectableCashiers($user),
+            'shortageCashiers' => $this->shortageCashiers(),
             'customers' => Contact::when($user->account_id ?? null, function ($query) use ($user) {
                 $query->where('account_id', $user->account_id);
             })
@@ -375,7 +386,7 @@ class SalesController extends Controller
             abort(403, 'You can only view sales from your branch.');
         }
 
-        $sale->load(['branch', 'shift', 'creditItems.customer', 'reconciliation']);
+        $sale->load(['branch', 'shift', 'creditItems.customer', 'reconciliation.allocations']);
 
         return Inertia::render('Sales/Show', [
             'sale' => [
@@ -398,6 +409,13 @@ class SalesController extends Controller
                 'reconciliation_id' => $sale->reconciliation?->id,
                 'calculated_variance' => $sale->reconciliation?->calculated_variance,
                 'classification' => $sale->reconciliation?->classification,
+                'shortage_allocations' => $sale->reconciliation?->allocations->map(fn ($allocation) => [
+                    'id' => $allocation->id,
+                    'hr_cashier_id' => $allocation->hr_cashier_id,
+                    'cashier_name' => $allocation->cashier_name,
+                    'cashier_employee_id' => $allocation->cashier_employee_id,
+                    'allocated_amount' => $allocation->allocated_amount,
+                ])->values(),
                 'branch' => $sale->branch ? [
                     'id' => $sale->branch->id,
                     'name' => $sale->branch->name,
@@ -457,6 +475,7 @@ class SalesController extends Controller
             'credit_items.*.unit_price' => ['required_with:credit_items', 'integer', 'min:1'],
             'credit_items.*.unit_measurement' => ['nullable', 'string', 'max:50'],
             'credit_items.*.quantity' => ['required_with:credit_items', 'integer', 'min:1'],
+            ...app(CashierShortageAllocator::class)->rules(),
         ]);
 
         $this->applyCashierSelection($validated);
@@ -480,10 +499,11 @@ class SalesController extends Controller
         }
 
         $creditItems = $validated['credit_items'] ?? [];
-        unset($validated['credit_items']);
+        $cashierIds = array_key_exists('cashier_ids', $validated) ? $validated['cashier_ids'] : null;
+        unset($validated['credit_items'], $validated['cashier_ids']);
 
         $synchronizer = app(SaleCashierVarianceSynchronizer::class);
-        DB::transaction(function () use ($sale, $validated, $totalAmount, $creditItems, $synchronizer) {
+        DB::transaction(function () use ($sale, $validated, $totalAmount, $creditItems, $synchronizer, $cashierIds) {
             // Update the sale
             $sale->update([
                 ...$validated,
@@ -514,7 +534,7 @@ class SalesController extends Controller
                 }
             }
 
-            $synchronizer->sync($sale->fresh(['branch', 'shift', 'hrCashier', 'reconciliation']), Auth::user());
+            $synchronizer->sync($sale->fresh(['branch', 'shift', 'hrCashier', 'reconciliation']), Auth::user(), $cashierIds);
         });
 
         return Redirect::route('sales')->with('success', 'Sale updated successfully.');
@@ -591,12 +611,34 @@ class SalesController extends Controller
 
         return HrCashier::query()
             ->active()
+            ->where('role', 'cashier')
             ->when(!($user->role === 'admin' || $user->owner) && $user->branch_id, function ($query) use ($user) {
                 $query->where(function ($query) use ($user) {
                     $query->where('branch_id', $user->branch_id)
                         ->orWhereNull('branch_id');
                 });
             })
+            ->orderBy('name')
+            ->get(['id', 'employee_id', 'name', 'branch_id'])
+            ->map(fn (HrCashier $cashier) => [
+                'id' => $cashier->id,
+                'employee_id' => $cashier->employee_id,
+                'name' => $cashier->name,
+                'branch_id' => $cashier->branch_id,
+            ])
+            ->all();
+    }
+
+    private function refreshCashiers(): void
+    {
+        app(HrCashierSyncService::class)->refreshIfConfigured();
+    }
+
+    private function shortageCashiers(): array
+    {
+        return HrCashier::query()
+            ->active()
+            ->where('role', 'cashier')
             ->orderBy('name')
             ->get(['id', 'employee_id', 'name', 'branch_id'])
             ->map(fn (HrCashier $cashier) => [

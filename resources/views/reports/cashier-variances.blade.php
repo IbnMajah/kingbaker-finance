@@ -36,7 +36,13 @@
                 <tr>
                     <td>{{ $row->business_date->format('d/m/Y') }}</td>
                     <td>{{ $row->sale_id ? 'SALE-'.$row->sale_id : $row->pos_reference }}</td>
-                    <td>{{ $row->cashier_name }} ({{ $row->cashier_employee_id }})</td>
+                    <td>
+                        @if ($row->relationLoaded('allocations') && $row->allocations->isNotEmpty())
+                            {{ $row->allocations->map(fn ($allocation) => $allocation->cashier_name.' ('.$allocation->cashier_employee_id.')')->implode(', ') }}
+                        @else
+                            {{ $row->cashier_name }} ({{ $row->cashier_employee_id }})
+                        @endif
+                    </td>
                     <td>{{ $row->branch_name }}</td>
                     <td>{{ $row->shift_name }}</td>
                     <td class="number">{{ number_format($row->expected_total, 2) }}</td>

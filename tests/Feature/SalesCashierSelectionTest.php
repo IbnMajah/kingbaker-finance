@@ -8,6 +8,7 @@ use App\Models\Sale;
 use App\Models\Shift;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Inertia\Testing\AssertableInertia as Assert;
 use Tests\TestCase;
 
@@ -170,5 +171,94 @@ class SalesCashierSelectionTest extends TestCase
             'id' => $sale->id,
             'cashier' => 'Old Paper Name',
         ]);
+    }
+
+    public function test_shortage_entry_lists_only_hr_cashiers_and_splits_the_shortage(): void
+    {
+        $user = User::factory()->create(['owner' => true]);
+        $branch = Branch::create(['name' => 'Central', 'location' => 'Accra']);
+        $shift = Shift::create(['name' => 'Morning', 'start_time' => '06:00', 'end_time' => '14:00', 'active' => true]);
+        $cashiers = collect(['Ama', 'Kofi', 'Esi'])->map(fn (string $name, int $index) => HrCashier::create([
+            'employee_id' => 'EMP-'.($index + 1),
+            'name' => $name,
+            'status' => 'active',
+            'role' => 'cashier',
+            'branch_id' => $branch->id,
+        ]));
+        HrCashier::create([
+            'employee_id' => 'SUP-1',
+            'name' => 'Shift Supervisor',
+            'status' => 'active',
+            'role' => 'supervisor',
+            'branch_id' => $branch->id,
+        ]);
+
+        $this->actingAs($user)
+            ->withSession(['two_factor_authenticated' => true])
+            ->get('/sales/create')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Sales/Create')
+                ->has('shortageCashiers', 3)
+                ->where('shortageCashiers.0.name', 'Ama')
+                ->has('cashiers', 3));
+
+        $this->actingAs($user)
+            ->withSession(['two_factor_authenticated' => true])
+            ->post('/sales', [
+                'branch_id' => $branch->id,
+                'shift_id' => $shift->id,
+                'sales_date' => now()->toDateString(),
+                'amount' => 0,
+                'total_amount' => 0,
+                'cash_amount' => 0,
+                'hr_cashier_id' => $cashiers[0]->id,
+                'cashier' => 'Ama',
+                'expected_total' => 3000,
+                'cashier_ids' => $cashiers->pluck('id')->all(),
+            ])
+            ->assertRedirect('/sales');
+
+        $this->assertDatabaseCount('cashier_reconciliation_allocations', 3);
+        foreach ($cashiers as $cashier) {
+            $this->assertDatabaseHas('cashier_reconciliation_allocations', [
+                'hr_cashier_id' => $cashier->id,
+                'allocated_amount' => 1000,
+            ]);
+        }
+    }
+
+    public function test_shortage_dropdown_refreshes_cashiers_from_hr(): void
+    {
+        config(['services.hr.base_url' => 'https://hr.test', 'services.hr.token' => 'secret']);
+        $user = User::factory()->create(['owner' => true]);
+        HrCashier::create([
+            'employee_id' => 'OLD-1',
+            'name' => 'Cached Cashier',
+            'status' => 'active',
+            'role' => 'cashier',
+        ]);
+        Http::fake(['hr.test/*' => Http::response(['data' => [[
+            'employee_id' => 'EMP-NEW',
+            'name' => 'New Cashier',
+            'status' => 'active',
+            'role' => 'Cashier',
+        ]]], 200)]);
+
+        $this->actingAs($user)
+            ->withSession(['two_factor_authenticated' => true])
+            ->get('/sales/create')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->has('shortageCashiers', 1)
+                ->where('shortageCashiers.0.name', 'New Cashier')
+                ->where('shortageCashiers.0.employee_id', 'EMP-NEW'));
+
+        Http::assertSent(function ($request) {
+            parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $query);
+
+            return str_contains($request->url(), '/api/v1/integration/cashiers')
+                && ($query['role'] ?? null) === 'Cashier';
+        });
     }
 }
